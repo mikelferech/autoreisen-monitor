@@ -1,4 +1,4 @@
-// MFE_VUELING_AUTOMATION_VERSION: 1.0.25
+// MFE_VUELING_AUTOMATION_VERSION: 1.0.26
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -808,7 +808,7 @@ async function clickCheckedBagAcceptIfPresent(page){
 async function clickMainLuggageContinueIfReady(page){
   // Tras ACEPTAR la maleta, Vueling vuelve a «Escoge tu equipaje». Allí hay que pulsar CONTINUAR
   // antes de que aparezca la oferta adicional «Añade ahora una maleta».
-  const added=page.getByText(/Maletas añadidas/i).first();
+  const added=page.getByText(/\bMaletas?\s+añadidas?\b/i).first();
   if(!(await isVisible(added)))return false;
   let cont=page.locator('footer-breakdown .cta button').filter({hasText:/^\s*CONTINUAR\s*$/i}).last();
   if(!(await isVisible(cont)))cont=page.getByRole('button',{name:/^CONTINUAR$/i}).last();
@@ -838,7 +838,7 @@ async function continueFromLuggage(page,hasCheckedBag=true){
       accepted=await clickCheckedBagAcceptIfPresent(page);
       if(accepted){await snapshot(page,'07c-maleta-aceptada').catch(()=>{});continue;}
       // Si la ejecución ya estaba en la pantalla principal, consideramos ACEPTAR resuelto.
-      if(await isVisible(page.getByText(/Maletas añadidas/i).first()))accepted=true;
+      if(await isVisible(page.getByText(/\bMaletas?\s+añadidas?\b/i).first()))accepted=true;
     }
     if(accepted&&!mainContinued){
       mainContinued=await clickMainLuggageContinueIfReady(page);
@@ -847,7 +847,7 @@ async function continueFromLuggage(page,hasCheckedBag=true){
     if(Date.now()-lastLog>10000){
       lastLog=Date.now();
       const state=await page.locator('body').innerText().catch(()=>'');
-      console.log(`[vueling] Esperando transición Equipaje → Extras. ACEPTAR=${accepted?'sí':'no'} · CONTINUAR principal=${mainContinued?'sí':'no'} · maletas añadidas=${/Maletas añadidas/i.test(state)?'sí':'no'}.`);
+      console.log(`[vueling] Esperando transición Equipaje → Extras. ACEPTAR=${accepted?'sí':'no'} · CONTINUAR principal=${mainContinued?'sí':'no'} · maletas añadidas=${/\bMaletas?\s+añadidas?\b/i.test(state)?'sí':'no'}.`);
     }
     await pause(page,500);
   }
