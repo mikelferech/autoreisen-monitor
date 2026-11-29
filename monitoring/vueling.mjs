@@ -1,4 +1,4 @@
-// MFE_VUELING_AUTOMATION_VERSION: 1.0.20
+// MFE_VUELING_AUTOMATION_VERSION: 1.0.21
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -139,7 +139,7 @@ async function waitForVuelingEntryPage(context,originPage,{timeoutMs=130000,oneW
         console.log(`[vueling] Esperando a que Angular complete YourFlight (${Math.round((Date.now()-startedAt)/1000)} s). Detectado: ${found.join(', ')||'todavía nada'}.`);
       }
     }
-    if(!searchClicked&&originPage&&!originPage.isClosed()){
+    if(!oneWay&&!searchClicked&&originPage&&!originPage.isClosed()){
       const searchButton=originPage.getByRole('button',{name:/^BUSCAR$|Buscar vuelos|Buscar/i}).first();
       if(await isVisible(searchButton)){
         searchClicked=true;console.log('[vueling] La búsqueda requiere pulsar BUSCAR; se acepta tanto nueva pestaña como navegación en la misma pestaña.');
@@ -1034,14 +1034,59 @@ async function readReservationTotal(page){
   return amount;
 }
 
+const oneWaySearchPages={
+  'BIO-LPA':'https://www.vueling.com/es/vuelos-baratos-de-bilbao-a-grancanaria',
+  'FUE-BIO':'https://www.vueling.com/es/vuelos-baratos-de-fuerteventura-a-bilbao'
+};
+
+async function dismissSearchOverlays(page){
+  const reject=page.locator('#onetrust-reject-all-handler');
+  if(await isVisible(reject))await reject.click({timeout:5000});
+  const promo=page.locator('#clickClosePopup').filter({visible:true}).first();
+  if(await isVisible(promo))await promo.click({timeout:5000});
+}
+
+async function submitOneWaySearch(page,leg){
+  const formUrl=oneWaySearchPages[leg.origin+'-'+leg.destination];
+  await page.goto(formUrl||oneWayDeeplink(leg),{waitUntil:'domcontentloaded',timeout:60000});
+  if(!formUrl)return;
+  const journey=page.getByRole('button',{name:/fc-booking-journey-type-aria-label/});
+  await journey.waitFor({state:'visible',timeout:25000});
+  await dismissSearchOverlays(page);
+  const origin=page.getByRole('combobox',{name:'fc-booking-origin-aria-label'});
+  const destination=page.getByRole('combobox',{name:'fc-booking-destination-aria-label'});
+  if(!(await origin.inputValue()).includes('('+leg.origin+')')||!(await destination.inputValue()).includes('('+leg.destination+')')){
+    throw new Error('La página de Vueling no precargó los aeropuertos solicitados.');
+  }
+  await journey.click({timeout:10000});
+  await page.getByRole('option',{name:'Solo ida',exact:true}).click({timeout:10000});
+  await page.getByRole('button',{name:/^\s*,?\s*\d+\s+Pasajeros?\s*$/i}).click({timeout:10000});
+  const addedPassengers=[Math.max(1,Number(config.adults)||1)-1,Math.max(0,Number(config.children)||0),Math.max(0,Number(config.infants)||0)];
+  for(const [index,count] of addedPassengers.entries()){
+    const increase=page.locator('#age'+(index+1)+'-increase');
+    for(let passenger=0;passenger<count;passenger++)await increase.click({timeout:10000});
+  }
+  await page.getByRole('button',{name:'LISTO',exact:true}).click({timeout:10000});
+  const departure=page.getByRole('button',{name:/fc-booking-departure-date-aria-label/});
+  await departure.click({timeout:10000});
+  const date=page.getByRole('textbox',{name:'fc-booking-departure-date-input-aria-label'});
+  const dateInput=leg.date.split('-').reverse();
+  await date.press('ControlOrMeta+A');
+  await date.pressSequentially(dateInput.join(''));
+  await date.press('Tab');
+  if(!(await departure.innerText()).includes(dateInput.join('/')))throw new Error('La fecha de salida no se aplicó en el formulario.');
+  await dismissSearchOverlays(page);
+  await snapshot(page,'01a-buscador-preparado');
+  await page.getByRole('button',{name:'BUSCAR',exact:true}).click({timeout:10000});
+}
+
 async function quoteOneWay(context,leg){
   artifactPrefixes.set(context,leg.label+'-');
   let page=await context.newPage();
   try{
-    await page.goto(oneWayDeeplink(leg),{waitUntil:'domcontentloaded',timeout:60000});
-    await acceptCookies(page);
+    await submitOneWaySearch(page,leg);
     ({page}=await waitForVuelingEntryPage(context,page,{oneWay:true}));
-    await acceptCookies(page);
+    await dismissSearchOverlays(page);
     await snapshot(page,'01c-resultados-vuelos');
     const date=new Date(leg.date+'T12:00:00Z');
     const day=new Intl.DateTimeFormat('es-ES',{day:'numeric',month:'short',timeZone:'UTC'}).formatToParts(date);
@@ -1123,7 +1168,7 @@ const browserOptions={locale:'es-ES',viewport:{width:430,height:932},isMobile:tr
 const context=splitTrip?null:await browser.newContext(browserOptions);
 const page=context?await context.newPage():null;
 try{
-  const result=splitTrip?await quoteSplitTrip(browser,browserOptions):await monitorVueling(context,page);if(!dryRun)await postResult(result);else console.log('[vueling] DRY RUN: no se envía el resultado al Worker.');
+  const result=splitTrip?await quoteSplitTrip(browser,{locale:'es-ES',viewport:{width:1280,height:920}}):await monitorVueling(context,page);if(!dryRun)await postResult(result);else console.log('[vueling] DRY RUN: no se envía el resultado al Worker.');
   if(config.telegramEnabled&&!dryRun){const prior=sameItinerary?(Number(previous?.total)||0):0;const delta=prior?result.total-prior:0,drop=prior>0&&result.total<prior;const notify=Boolean(config.telegramNotifyEveryCheck)||(Boolean(config.telegramNotifyPriceDrop)&&drop);if(notify)await sendTelegram(`✈️ Vueling · MFE Viajes\n${config.outboundFlight} ${config.origin}→${config.destination} · ${config.returnFlight} ${config.returnOrigin||config.destination}→${config.origin}\nIda: ${moneyText(result.outbound)}\nVuelta: ${moneyText(result.return)}\nMaleta: ${moneyText(result.baggage)}\nTOTAL: ${moneyText(result.total)}${prior?`\nCambio: ${delta>=0?'+':''}${moneyText(delta)}`:''}`);}
   console.log('[vueling] OK',JSON.stringify(result));
 }catch(error){const result={ok:false,status:'error',error:error?.message||String(error),checkedAt:new Date().toISOString(),source:'Vueling · GitHub Actions + Playwright'};console.error('[vueling] ERROR',error);if(page)await snapshot(page,'99-error').catch(()=>{});if(!dryRun)await postResult(result).catch(e=>console.error('No se pudo guardar el error:',e.message));if(config.telegramEnabled&&!dryRun)await sendTelegram(`🔴 Vueling · error del monitor\n${result.error}`).catch(()=>{});process.exitCode=1;
