@@ -1,14 +1,14 @@
 {
   "vueling": {
-    "enabled": false,
+    "enabled": true,
     "origin": "BIO",
     "destination": "LPA",
-    "departureDate": "2027-09-13",
-    "returnDate": "2027-09-20",
-    "outboundFlight": "VY3272",
-    "returnFlight": "VY3271",
-    "outboundTime": "06:50",
-    "returnTime": "16:40",
+    "departureDate": "2027-09-11",
+    "returnDate": "2027-09-25",
+    "outboundFlight": "VY3168",
+    "returnFlight": "VY3167",
+    "outboundTime": "07:00",
+    "returnTime": "18:30",
     "directOnly": true,
     "adults": 2,
     "children": 0,
@@ -56,6 +56,8 @@
     "passenger4FirstName": "Pasajero4",
     "passenger4LastName": "Mfe",
     "passenger5FirstName": "Pasajero5",
-    "passenger5LastName": "Mfe"
+    "passenger5LastName": "Mfe",
+    "itineraryVersion": 2,
+    "returnDestination": "BIO"
   }
 }
