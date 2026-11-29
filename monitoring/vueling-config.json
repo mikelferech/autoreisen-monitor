@@ -1,14 +1,14 @@
 {
   "vueling": {
-    "enabled": true,
+    "enabled": false,
     "origin": "BIO",
     "destination": "LPA",
-    "departureDate": "2027-09-11",
-    "returnDate": "2027-09-25",
-    "outboundFlight": "VY3168",
-    "returnFlight": "VY3167",
-    "outboundTime": "07:00",
-    "returnTime": "18:30",
+    "departureDate": "2027-09-13",
+    "returnDate": "2027-09-20",
+    "outboundFlight": "VY3272",
+    "returnFlight": "VY3271",
+    "outboundTime": "06:50",
+    "returnTime": "16:40",
     "directOnly": true,
     "adults": 2,
     "children": 0,
@@ -42,6 +42,20 @@
     "color": "#fff000",
     "gradient1": "#c0b302",
     "gradient2": "#fff000",
-    "returnOrigin": "FUE"
+    "returnOrigin": "FUE",
+    "checkedBags": [
+      {
+        "kg": 25,
+        "passenger": 1,
+        "outbound": true,
+        "return": true
+      }
+    ],
+    "passenger3FirstName": "Pasajero3",
+    "passenger3LastName": "Mfe",
+    "passenger4FirstName": "Pasajero4",
+    "passenger4LastName": "Mfe",
+    "passenger5FirstName": "Pasajero5",
+    "passenger5LastName": "Mfe"
   }
 }
