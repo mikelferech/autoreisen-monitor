@@ -1,4 +1,4 @@
-// MFE_VUELING_AUTOMATION_VERSION: 1.0.24
+// MFE_VUELING_AUTOMATION_VERSION: 1.0.25
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -262,7 +262,7 @@ async function contactFormReady(page){
   const heading=page.getByText(/Persona de contacto|¿Quién viajará\?|Datos de contacto/i).first();
   return await isVisible(heading);
 }
-async function continueFareAndReachContact(page,{timeoutMs=90000,fareButton=null}={}){
+async function continueFareAndReachContact(page,{timeoutMs=90000,fareButton=null,basePrice=null}={}){
   // Tras seleccionar FLY LIGHT Vueling mantiene la pantalla de tarifas hasta pulsar el botón
   // fijo CONTINUAR. En ejecuciones anteriores intentábamos rellenar el contacto sin hacer este paso.
   const continueButton=fareButton||page.getByRole('button',{name:/^CONTINUAR$/i}).last();
@@ -271,7 +271,7 @@ async function continueFareAndReachContact(page,{timeoutMs=90000,fareButton=null
   await continueButton.scrollIntoViewIfNeeded().catch(()=>{});
   await continueButton.click({timeout:10000}).catch(()=>continueButton.click({force:true,timeout:5000}));
   await pause(page,900);await snapshot(page,'04b-despues-continuar-tarifa');
-  const deadline=Date.now()+timeoutMs;let guestClicked=false,lastLog=0;
+  const deadline=Date.now()+timeoutMs;let guestClicked=false,packsContinued=false,lastLog=0;
   while(Date.now()<deadline){
     // Primero resolvemos el modal de acceso. El formulario de contacto puede estar visible por
     // debajo y Playwright lo detecta como visible aunque el backdrop siga interceptando eventos.
@@ -279,6 +279,16 @@ async function continueFareAndReachContact(page,{timeoutMs=90000,fareButton=null
       console.log('[vueling] Pantalla de acceso detectada; continuando como invitado.');
       const clicked=await clickContinueAsGuest(page);
       if(clicked){guestClicked=true;await snapshot(page,'04c-continuar-como-invitado');continue;}
+    }
+    if(fareButton&&!packsContinued&&/\/SB\/Packs(?:[/?#]|$)/i.test(page.url())){
+      const withoutPack=page.getByRole('button',{name:/^CONTINUAR$/i});
+      if(await isVisible(withoutPack)){
+        if(await readReservationTotal(page)!==basePrice)throw new Error('El precio cambió en la pantalla de paquetes.');
+        await withoutPack.click({timeout:10000});
+        packsContinued=true;
+        console.log('[vueling] Continuado sin añadir paquetes.');
+        continue;
+      }
     }
     if(await contactFormReady(page)){console.log('[vueling] Formulario de contacto detectado y sin overlay bloqueando.');return;}
     if(Date.now()-lastLog>15000){lastLog=Date.now();console.log(`[vueling] Esperando formulario de contacto (${Math.round((timeoutMs-(deadline-Date.now()))/1000)} s). URL: ${page.url()}`);}
@@ -1002,8 +1012,8 @@ async function waitForSummary(page){
   console.log(`[vueling] Resumen final aceptado (${mode}) · ida ${moneyText(outbound)} · vuelta ${moneyText(returnPrice)} · maleta ${moneyText(baggage)} · TOTAL ${moneyText(total)}.`);
   return {total,outbound,return:returnPrice,baggage,services:baggage,outboundGross,returnGross,baggageOutbound,baggageReturn,otherServices};
 }
-async function reachPaymentSummary(page,{oneWay=false,includeCheckedBag=true,fareButton=null}={}){
-  await continueFareAndReachContact(page,{fareButton});
+async function reachPaymentSummary(page,{oneWay=false,includeCheckedBag=true,fareButton=null,basePrice=null}={}){
+  await continueFareAndReachContact(page,{fareButton,basePrice});
   await snapshot(page,'04d-contacto-listo');await fillContactAndPassengers(page);await snapshot(page,'05-pasajeros');
   await skipSeats(page);await snapshot(page,'06a-asientos-omitidos');
   await selectUnderseatOption(page,oneWay?1:2);await snapshot(page,'07a-equipaje-mano');
@@ -1081,7 +1091,7 @@ async function quoteOneWay(context,leg){
     }
     const fareButton=await isVisible(mobileFlyLight)?mobileFlyLight:null;
     const basePrice=await readReservationTotal(page);
-    await reachPaymentSummary(page,{oneWay:true,includeCheckedBag:leg.includeCheckedBag,fareButton});
+    await reachPaymentSummary(page,{oneWay:true,includeCheckedBag:leg.includeCheckedBag,fareButton,basePrice});
     const total=await readReservationTotal(page,{final:true});
     if(total<basePrice)throw new Error('El total final es inferior a la tarifa seleccionada.');
     await snapshot(page,'09-resumen-final');
