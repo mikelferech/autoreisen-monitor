@@ -1,4 +1,4 @@
-// MFE_VUELING_AUTOMATION_VERSION: 1.0.23
+// MFE_VUELING_AUTOMATION_VERSION: 1.0.24
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -1075,8 +1075,11 @@ async function quoteOneWay(context,leg){
     await selectOneWayFlight(page,leg);
     page=await waitForFarePage(context,page);
     const mobileFlyLight=page.locator('#VYBA').filter({hasText:/Fly Light/i}).locator('.cta-button button');
+    if(!(await isVisible(mobileFlyLight)))await selectFlyLight(page);
+    if(await isVisible(page.locator('sb-bundles-main'))){
+      await mobileFlyLight.waitFor({state:'visible',timeout:15000});
+    }
     const fareButton=await isVisible(mobileFlyLight)?mobileFlyLight:null;
-    if(!fareButton)await selectFlyLight(page);
     const basePrice=await readReservationTotal(page);
     await reachPaymentSummary(page,{oneWay:true,includeCheckedBag:leg.includeCheckedBag,fareButton});
     const total=await readReservationTotal(page,{final:true});
