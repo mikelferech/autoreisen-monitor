@@ -1,4 +1,4 @@
-// MFE_VUELING_AUTOMATION_VERSION: 1.0.19
+// MFE_VUELING_AUTOMATION_VERSION: 1.0.20
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -17,6 +17,7 @@ const defaults={
 };
 const saved=JSON.parse(await fs.readFile(CONFIG_FILE,'utf8'));
 const config={...defaults,...(saved.vueling||saved||{})};
+const splitTrip=Boolean(config.returnOrigin&&config.returnOrigin!==config.destination);
 const force=/^(1|true|yes)$/i.test(String(process.env.MFE_FORCE_RUN||''));
 const telegramTest=/^(1|true|yes)$/i.test(String(process.env.MFE_TEST_TELEGRAM||''));
 const dryRun=/^(1|true|yes)$/i.test(String(process.env.MFE_DRY_RUN||''));
@@ -45,7 +46,8 @@ function baggageMoney(text=''){
   return total;
 }
 async function ensureArtifacts(){await fs.mkdir(ARTIFACTS,{recursive:true});}
-async function snapshot(page,name){await ensureArtifacts();await page.screenshot({path:path.join(ARTIFACTS,`${name}.png`),fullPage:true}).catch(()=>{});await fs.writeFile(path.join(ARTIFACTS,`${name}.html`),await page.content().catch(()=>''),'utf8').catch(()=>{});}
+const artifactPrefixes=new WeakMap();
+async function snapshot(page,name){name=(artifactPrefixes.get(page.context())||'')+name;await ensureArtifacts();await page.screenshot({path:path.join(ARTIFACTS,`${name}.png`),fullPage:true}).catch(()=>{});await fs.writeFile(path.join(ARTIFACTS,`${name}.html`),await page.content().catch(()=>''),'utf8').catch(()=>{});}
 async function pause(page,ms=900){await page.waitForTimeout(ms);}
 async function isVisible(locator){return locator.isVisible().catch(()=>false);}
 async function clickFirst(page,candidates,{required=false,label='control'}={}){
@@ -117,7 +119,7 @@ async function verifyPreselectedItinerary(page){
   if(missing.length)throw new Error(`El deeplink abrió un itinerario distinto al configurado. Falta confirmar: ${missing.join(', ')}.`);
   console.log(`[vueling] Itinerario preseleccionado confirmado: ${config.outboundFlight} ${config.outboundTime} / ${config.returnFlight} ${config.returnTime}.`);
 }
-async function waitForVuelingEntryPage(context,originPage,{timeoutMs=130000}={}){
+async function waitForVuelingEntryPage(context,originPage,{timeoutMs=130000,oneWay=false}={}){
   const startedAt=Date.now(),deadline=startedAt+timeoutMs;let searchClicked=false,lastProgressLog=0;
   while(Date.now()<deadline){
     for(const candidate of context.pages()){
@@ -126,7 +128,7 @@ async function waitForVuelingEntryPage(context,originPage,{timeoutMs=130000}={})
         await candidate.bringToFront().catch(()=>{});await candidate.waitForLoadState('domcontentloaded',{timeout:10000}).catch(()=>{});
         console.log(`[vueling] Pantalla de resultados detectada en ${candidate.url()}`);return {page:candidate,mode:'results'};
       }
-      if(await pageLooksLikePreselectedItinerary(candidate)){
+      if(!oneWay&&await pageLooksLikePreselectedItinerary(candidate)){
         await candidate.bringToFront().catch(()=>{});console.log(`[vueling] El deeplink ya ha preseleccionado ida y vuelta en ${candidate.url()} tras ${Math.round((Date.now()-startedAt)/1000)} s.`);return {page:candidate,mode:'preselected'};
       }
       const url=String(candidate.url()||'');
@@ -164,8 +166,19 @@ async function waitForFarePage(context,currentPage,{timeoutMs=120000}={}){
 }
 async function assertFlightSelection(page){const body=await page.locator('body').innerText();for(const value of [config.outboundFlight,config.returnFlight])if(value&&!new RegExp(String(value).replace(/\s+/g,'\\s*'),'i').test(body))console.warn(`[vueling] El número ${value} todavía no aparece en el DOM.`);}
 function flightPattern(value){return new RegExp(String(value||'').trim().replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'i');}
-async function selectFlight(page,{flight,time,label}){
+async function selectFlight(page,{flight,time,label,exact=false}){
   const flightRe=flightPattern(flight),timeRe=flightPattern(time);
+  const name=new RegExp('seleccionar vuelo.*'+flightRe.source+'\\s+'+timeRe.source+'(?:\\s|$)','i');
+  const exactButton=page.getByRole('button',{name});
+  if(exact){
+    await exactButton.waitFor({state:'visible',timeout:35000}).catch(()=>{});
+    if(await exactButton.count()!==1||!(await isVisible(exactButton))){
+      throw new Error(`No aparece un vuelo seleccionable ${flight} con salida a las ${time}.`);
+    }
+    await exactButton.click({timeout:10000});
+    return;
+  }
+  if(await exactButton.count()===1){await exactButton.click({timeout:10000});return;}
   const flightText=page.getByText(flightRe).first();
   await flightText.waitFor({state:'visible',timeout:35000}).catch(()=>{});
   if(!(await isVisible(flightText)))throw new Error(`No aparece ${label} ${flight}${time?` a las ${time}`:''}.`);
@@ -192,6 +205,8 @@ async function selectRequestedFlights(page){
   await selectFlight(page,{flight:config.returnFlight,time:config.returnTime,label:'vuelo de vuelta'});await snapshot(page,'03-vuelta-seleccionada');
 }
 async function selectFlyLight(page){
+  const fareButton=page.getByRole('button',{name:/^SELECCIONAR TARIFA FLY LIGHT$/i});
+  if(await isVisible(fareButton)){await fareButton.click();return;}
   const title=page.getByText(/FLY\s*LIGHT/i).first();await title.waitFor({state:'visible',timeout:35000}).catch(()=>{});if(!(await isVisible(title)))throw new Error('No aparece la tarifa FLY LIGHT después de seleccionar ida y vuelta.');
   const card=title.locator('xpath=ancestor::*[self::article or self::section or self::div][contains(translate(normalize-space(.),"SELECCIONADO","seleccionado"),"seleccionado") or .//button][1]');
   const cardText=await card.innerText().catch(()=>'');
@@ -569,7 +584,7 @@ async function selectUnderseatInJourney(page,journey,label='trayecto'){
   await row.waitFor({state:'attached',timeout:12000});
   if(!(await clickUnderseatRow(row,label)))throw new Error(`No se pudo seleccionar la pieza bajo el asiento para ${label}.`);
 }
-async function passengerUnderseatStatus(card){
+async function passengerUnderseatStatus(card,expectedJourneys){
   const headerText=await card.locator('.gcbg-pax-header').innerText().catch(()=>'');
   const journeys=card.locator('.gcbg-pax-content__journey');
   const count=await journeys.count().catch(()=>0);
@@ -583,9 +598,9 @@ async function passengerUnderseatStatus(card){
   }
   const pending=/Sin seleccionar|Selección pendiente/i.test(headerText);
   const wrong=/2 piezas de equipaje/i.test(headerText);
-  return {ok:count>=2&&selected>=2&&!pending&&!wrong,count,selected,pending,wrong,headerText};
+  return {ok:count>=expectedJourneys&&selected>=expectedJourneys&&!pending&&!wrong,count,selected,pending,wrong,headerText};
 }
-async function selectUnderseatForPassengerCard(page,cardIndex,passengerLabel){
+async function selectUnderseatForPassengerCard(page,cardIndex,passengerLabel,expectedJourneys){
   let lastStatus=null,lastError=null;
   for(let attempt=1;attempt<=3;attempt++){
     const card=page.locator('vy-gcbg-pax-card').nth(cardIndex);
@@ -601,7 +616,7 @@ async function selectUnderseatForPassengerCard(page,cardIndex,passengerLabel){
       }
       const journeys=card.locator('.gcbg-pax-content__journey');
       const count=await journeys.count().catch(()=>0);
-      if(count<2)throw new Error(`No aparecen ida y vuelta de equipaje de mano para ${passengerLabel}.`);
+      if(count<expectedJourneys)throw new Error(`Faltan trayectos de equipaje de mano para ${passengerLabel}.`);
       for(let i=0;i<count;i++){
         const journey=journeys.nth(i);
         if(!(await isVisible(journey)))continue;
@@ -610,9 +625,9 @@ async function selectUnderseatForPassengerCard(page,cardIndex,passengerLabel){
         await pause(page,300);
       }
       await pause(page,750);
-      lastStatus=await passengerUnderseatStatus(card);
+      lastStatus=await passengerUnderseatStatus(card,expectedJourneys);
       if(lastStatus.ok){
-        console.log(`[vueling] ${passengerLabel}: equipaje de mano confirmado en ida y vuelta (intento ${attempt}).`);
+        console.log(`[vueling] ${passengerLabel}: equipaje de mano confirmado (intento ${attempt}).`);
         return true;
       }
       lastError=new Error(`${passengerLabel}: selección incompleta tras intento ${attempt} (${lastStatus.selected}/${lastStatus.count}; ${lastStatus.headerText.replace(/\s+/g,' ').trim()||'sin resumen'}).`);
@@ -630,7 +645,7 @@ async function selectUnderseatForPassengerCard(page,cardIndex,passengerLabel){
   const detail=lastStatus?` Estado final: ${lastStatus.selected}/${lastStatus.count} trayectos correctos; ${lastStatus.headerText.replace(/\s+/g,' ').trim()}.`:'';
   throw new Error(`${passengerLabel}: Vueling no conservó la selección «1 pieza bajo el asiento» después de 3 intentos.${detail} ${lastError?.message||''}`.trim());
 }
-async function selectUnderseatOption(page){
+async function selectUnderseatOption(page,expectedJourneys=2){
   if(!config.underseatBag)return;
   await page.getByText(/EQUIPAJE DE MANO/i).first().waitFor({state:'visible',timeout:60000});
   const adults=Math.max(1,Number(config.adults)||1);
@@ -655,13 +670,13 @@ async function selectUnderseatOption(page){
     for(let i=0;i<adults;i++){
       const card=cards.nth(i);
       const name=(await card.locator('.gcbg-pax-header__name').first().textContent().catch(()=>'' )).trim()||`Pasajero ${i+1}`;
-      await selectUnderseatForPassengerCard(page,i,name);
+      await selectUnderseatForPassengerCard(page,i,name,expectedJourneys);
     }
   }else{
     // Fallback para una variante sin tarjetas por pasajero: selecciona la opción exacta
     // en cada trayecto visible, nunca el texto descriptivo de la opción de 2 piezas.
     const journeys=page.locator('.gcbg-pax-content__journey');
-    const n=await journeys.count().catch(()=>0);if(n<2)throw new Error('No se localizaron los trayectos de equipaje de mano.');
+    const n=await journeys.count().catch(()=>0);if(n<expectedJourneys)throw new Error('No se localizaron los trayectos de equipaje de mano.');
     for(let i=0;i<n;i++){const journey=journeys.nth(i);if(await isVisible(journey))await selectUnderseatInJourney(page,journey,`trayecto ${i+1}`);}
   }
 
@@ -669,7 +684,7 @@ async function selectUnderseatOption(page){
   if(/2 piezas de equipaje/i.test(body)&&/Selección pendiente/i.test(body)){
     console.log('[vueling] Aviso: existe texto de 2 piezas en la página; se verifican las tarjetas de pasajero antes de continuar.');
   }
-  console.log(`[vueling] Equipaje de mano: 1 pieza bajo el asiento seleccionada en ida y vuelta para ${adults} pasajero${adults===1?'':'s'}.`);
+  console.log(`[vueling] Equipaje de mano: 1 pieza bajo el asiento seleccionada para ${adults} pasajero${adults===1?'':'s'}.`);
 }
 async function ensureCheckedBaggageVisible(page){
   const heading=page.getByText(/EQUIPAJE FACTURADO(?: EN BODEGA)?|Añade tu maleta ahora/i).first();
@@ -723,8 +738,8 @@ async function setBagDirectionCounters(page,row,outboundCount,returnCount){
   }
   return true;
 }
-async function configureCheckedBaggage(page){
-  const count=Math.max(0,Number(config.checkedBagCount)||0);if(!count){console.log('[vueling] Sin maleta facturada configurada.');return;}
+async function configureCheckedBaggage(page,{oneWay=false,includeCheckedBag=true}={}){
+  const count=includeCheckedBag?Math.max(0,Number(config.checkedBagCount)||0):0;if(!count){console.log('[vueling] Sin maleta facturada configurada.');return;}
   await ensureCheckedBaggageVisible(page);
   const adults=Math.max(1,Number(config.adults)||1);
   // No usamos «Misma selección para todos»: la maleta pertenece al pasajero configurado.
@@ -736,6 +751,13 @@ async function configureCheckedBaggage(page){
   const kg=Number(config.checkedBagKg)||25,weightPattern=new RegExp(`(?:MALETA DE\\s*)?${kg}\\s*KG`,'i');
   let row=page.locator('bags-selector-distinct').filter({hasText:weightPattern}).first();
   if(!(await isVisible(row))){const rowText=page.getByText(weightPattern).first();await rowText.waitFor({state:'visible',timeout:20000});row=rowText.locator('xpath=ancestor::*[self::div or self::li][.//button][1]');}
+  if(oneWay){
+    const outbound=row.locator('.bags-selector--outbound touch-counter').first();
+    const counters=row.locator('touch-counter');
+    if(await isVisible(outbound)){await setTouchCounter(outbound,count,'maleta facturada');return;}
+    if(await counters.count()===1){await setTouchCounter(counters.first(),count,'maleta facturada');return;}
+    throw new Error('No se pudo identificar el contador de la maleta del trayecto.');
+  }
   const inboundCount=config.sameBaggageRoundTrip?count:0;
   if(!(await setBagDirectionCounters(page,row,count,inboundCount)))throw new Error(`No se pudieron localizar los contadores IDA/VUELTA para ${kg} kg.`);
   await pause(page,700);
@@ -787,7 +809,7 @@ async function clickMainLuggageContinueIfReady(page){
   await pause(page,650);
   return true;
 }
-async function continueFromLuggage(page){
+async function continueFromLuggage(page,hasCheckedBag=true){
   // Flujo real observado en Vueling (diagnóstico 15):
   // 1) ACEPTAR en «Equipaje facturado».
   // 2) Regreso a «Escoge tu equipaje» con «Maletas añadidas».
@@ -795,6 +817,10 @@ async function continueFromLuggage(page){
   // 4) Popup de venta adicional -> «CONTINUAR SIN AÑADIR MALETA».
   // 5) Extras.
   const deadline=Date.now()+90000;let accepted=false,mainContinued=false,lastLog=0;
+  if(!hasCheckedBag){
+    await page.locator('footer-breakdown').getByRole('button',{name:/^CONTINUAR$/i}).click({timeout:15000});
+    mainContinued=true;
+  }
   while(Date.now()<deadline){
     if(await extrasPageActive(page)){console.log('[vueling] Equipaje confirmado; pantalla de Extras abierta.');return;}
     if(await dismissExtraBagUpsell(page)){await snapshot(page,'07e-upsell-maleta-descartado').catch(()=>{});continue;}
@@ -976,6 +1002,87 @@ async function waitForSummary(page){
   console.log(`[vueling] Resumen final aceptado (${mode}) · ida ${moneyText(outbound)} · vuelta ${moneyText(returnPrice)} · maleta ${moneyText(baggage)} · TOTAL ${moneyText(total)}.`);
   return {total,outbound,return:returnPrice,baggage,services:baggage,outboundGross,returnGross,baggageOutbound,baggageReturn,otherServices};
 }
+async function reachPaymentSummary(page,{oneWay=false,includeCheckedBag=true}={}){
+  await continueFareAndReachContact(page);
+  await snapshot(page,'04d-contacto-listo');await fillContactAndPassengers(page);await snapshot(page,'05-pasajeros');
+  await skipSeats(page);await snapshot(page,'06a-asientos-omitidos');
+  await selectUnderseatOption(page,oneWay?1:2);await snapshot(page,'07a-equipaje-mano');
+  await configureCheckedBaggage(page,{oneWay,includeCheckedBag});await snapshot(page,'07b-maleta-facturada');
+  await continueFromLuggage(page,!oneWay||(includeCheckedBag&&Number(config.checkedBagCount)>0));await snapshot(page,'08-extras');
+  await selectNoInsuranceAndContinue(page);await snapshot(page,'08b-pago');
+}
+
+function oneWayDeeplink(leg){
+  const url=new URL('https://tickets.vueling.com/booking/flightSearch');
+  url.search=new URLSearchParams({
+    o:leg.origin,d:leg.destination,dd:leg.date,c:'es-ES',cur:'EUR',
+    adt:String(Math.max(1,Number(config.adults)||1)),
+    chd:String(Math.max(0,Number(config.children)||0)),
+    inf:String(Math.max(0,Number(config.infants)||0))
+  }).toString();
+  return url.toString();
+}
+
+const outboundLeg={label:'ida',origin:config.origin,destination:config.destination,date:config.departureDate,flight:config.outboundFlight,time:config.outboundTime,includeCheckedBag:true};
+const returnLeg={label:'vuelta',origin:config.returnOrigin,destination:config.origin,date:config.returnDate,flight:config.returnFlight,time:config.returnTime,includeCheckedBag:config.sameBaggageRoundTrip};
+
+async function readReservationTotal(page){
+  const header=page.getByRole('button',{name:/TOTAL RESERVA/i}).last();
+  await header.waitFor({state:'visible',timeout:20000});
+  const amount=euroNumber(await header.getAttribute('aria-label')||await header.innerText())||euroNumber(await header.innerText());
+  if(!(amount>0))throw new Error('No se pudo leer el total de la reserva.');
+  return amount;
+}
+
+async function quoteOneWay(context,leg){
+  artifactPrefixes.set(context,leg.label+'-');
+  let page=await context.newPage();
+  try{
+    await page.goto(oneWayDeeplink(leg),{waitUntil:'domcontentloaded',timeout:60000});
+    await acceptCookies(page);
+    ({page}=await waitForVuelingEntryPage(context,page,{oneWay:true}));
+    await acceptCookies(page);
+    await snapshot(page,'01c-resultados-vuelos');
+    const date=new Date(leg.date+'T12:00:00Z');
+    const day=new Intl.DateTimeFormat('es-ES',{day:'numeric',month:'short',timeZone:'UTC'}).formatToParts(date);
+    const dateLabel=new RegExp('\\b'+day.find(part=>part.type==='day').value+'\\s+'+day.find(part=>part.type==='month').value.replace(/\.$/,'')+'\\b','i');
+    await page.getByRole('checkbox',{checked:true,name:dateLabel}).waitFor({state:'visible',timeout:20000});
+    await selectFlight(page,{flight:leg.flight,time:leg.time,label:leg.label,exact:true});
+    page=await waitForFarePage(context,page);
+    await selectFlyLight(page);
+    const basePrice=await readReservationTotal(page);
+    await reachPaymentSummary(page,{oneWay:true,includeCheckedBag:leg.includeCheckedBag});
+    const total=await readReservationTotal(page);
+    if(total<basePrice)throw new Error('El total final es inferior a la tarifa seleccionada.');
+    await snapshot(page,'09-resumen-final');
+    return {basePrice,total,baggage:Number((total-basePrice).toFixed(2))};
+  }catch(error){
+    await snapshot(page,'99-error').catch(()=>{});
+    throw new Error(`Trayecto de ${leg.label}: ${leg.origin}–${leg.destination} ${leg.date}, ${leg.flight} ${leg.time}. ${error.message}`,{cause:error});
+  }
+}
+
+async function quoteSplitTrip(browser,browserOptions){
+  const prices=[];
+  for(const leg of [outboundLeg,returnLeg]){
+    const context=await browser.newContext(browserOptions);
+    try{prices.push(await quoteOneWay(context,leg));}
+    finally{await context.close();}
+  }
+  const [out,back]=prices;
+  const total=Number((out.total+back.total).toFixed(2));
+  const baggage=Number((out.baggage+back.baggage).toFixed(2));
+  return {
+    ok:true,status:'ok',availability:'Disponible',total,outbound:out.basePrice,return:back.basePrice,baggage,services:baggage,
+    outboundGross:out.total,returnGross:back.total,baggageOutbound:out.baggage,baggageReturn:back.baggage,otherServices:0,
+    checkedAt:new Date().toISOString(),source:'Vueling · GitHub Actions + Playwright',
+    deeplink:oneWayDeeplink(outboundLeg),returnDeeplink:oneWayDeeplink(returnLeg),
+    flightValidation:{outboundFlight:config.outboundFlight,returnFlight:config.returnFlight,outboundTime:config.outboundTime,returnTime:config.returnTime,
+      outboundOk:true,returnOk:true,outboundTimeOk:true,returnTimeOk:true,routesOk:true,verifiedBeforeSummary:true},
+    fare:config.fare,passengers:{adults:Number(config.adults)||1,children:Number(config.children)||0,infants:Number(config.infants)||0},baggageConfig:{underseatBag:Boolean(config.underseatBag),sameHandBaggageAllPassengers:config.sameHandBaggageAllPassengers!==false,checkedBagKg:Number(config.checkedBagKg)||0,checkedBagCount:Number(config.checkedBagCount)||0,checkedBagPassenger:Number(config.checkedBagPassenger)||1,sameBaggageRoundTrip:Boolean(config.sameBaggageRoundTrip),sameBaggageAllPassengers:Boolean(config.sameBaggageAllPassengers)}
+  };
+}
+
 async function monitorVueling(context,page){
   const deeplink=buildVuelingDeeplink();await page.goto(deeplink,{waitUntil:'domcontentloaded',timeout:60000});await pause(page,1200);await snapshot(page,'01a-antes-cookies');await acceptCookies(page);await snapshot(page,'01b-despues-cookies');
   const entry=await waitForVuelingEntryPage(context,page);page=entry.page;await acceptCookies(page);
@@ -988,13 +1095,7 @@ async function monitorVueling(context,page){
   }else{
     await applyDirectOnlyIfNeeded(page);await snapshot(page,'01c-resultados-vuelos');await assertFlightSelection(page);await selectRequestedFlights(page);
   }
-  page=await waitForFarePage(context,page);await selectFlyLight(page);await snapshot(page,'04-fly-light');await continueFareAndReachContact(page);
-  await snapshot(page,'04d-contacto-listo');await fillContactAndPassengers(page);await snapshot(page,'05-pasajeros');
-  await skipSeats(page);await snapshot(page,'06a-asientos-omitidos');
-  await selectUnderseatOption(page);await snapshot(page,'07a-equipaje-mano');
-  await configureCheckedBaggage(page);await snapshot(page,'07b-maleta-facturada');
-  await continueFromLuggage(page);await snapshot(page,'08-extras');
-  await selectNoInsuranceAndContinue(page);await snapshot(page,'08b-pago');
+  page=await waitForFarePage(context,page);await selectFlyLight(page);await snapshot(page,'04-fly-light');await reachPaymentSummary(page);
   const prices=await waitForSummary(page);await snapshot(page,'09-resumen-final');
   const summaryBody=await finalSummaryDomText(page);
   const outboundTimeOk=!config.outboundTime||new RegExp(String(config.outboundTime).replace(':','[:h]'),'i').test(summaryBody),returnTimeOk=!config.returnTime||new RegExp(String(config.returnTime).replace(':','[:h]'),'i').test(summaryBody);
@@ -1007,17 +1108,23 @@ async function monitorVueling(context,page){
 if(telegramTest){await sendTelegram(`🧪 MFE Viajes · Vueling Telegram OK\n${new Date().toLocaleString('es-ES',{timeZone:'Europe/Madrid'})}`);process.exit(0);}
 if(!config.enabled&&!force){console.log('Monitor Vueling desactivado.');process.exit(0);}
 const previous=await readLatest().catch(()=>null);
-if(!force&&!dryRun&&successfulResultToday(previous)){
+const sameItinerary=!splitTrip||(
+  previous?.deeplink===oneWayDeeplink(outboundLeg)&&previous?.returnDeeplink===oneWayDeeplink(returnLeg)&&
+  previous?.flightValidation?.outboundFlight===outboundLeg.flight&&previous?.flightValidation?.returnFlight===returnLeg.flight&&
+  previous?.flightValidation?.outboundTime===outboundLeg.time&&previous?.flightValidation?.returnTime===returnLeg.time
+);
+if(!force&&!dryRun&&sameItinerary&&successfulResultToday(previous)){
   console.log(`[vueling] OMITIDO: ya existe una comprobación correcta de hoy (${previous.checkedAt||previous.receivedAt||'sin hora'}). El cron tardío no repetirá la consulta.`);
   process.exit(0);
 }
 let browser;
 try{browser=await chromium.launch({headless:true,channel:'chrome'});}catch{browser=await chromium.launch({headless:true});}
-const context=await browser.newContext({locale:'es-ES',viewport:{width:430,height:932},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 16; MFE Viajes Monitor) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136 Mobile Safari/537.36'});
-const page=await context.newPage();
+const browserOptions={locale:'es-ES',viewport:{width:430,height:932},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 16; MFE Viajes Monitor) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136 Mobile Safari/537.36'};
+const context=splitTrip?null:await browser.newContext(browserOptions);
+const page=context?await context.newPage():null;
 try{
-  const result=await monitorVueling(context,page);if(!dryRun)await postResult(result);else console.log('[vueling] DRY RUN: no se envía el resultado al Worker.');
-  if(config.telegramEnabled&&!dryRun){const prior=Number(previous?.total)||0;const delta=prior?result.total-prior:0,drop=prior>0&&result.total<prior;const notify=Boolean(config.telegramNotifyEveryCheck)||(Boolean(config.telegramNotifyPriceDrop)&&drop);if(notify)await sendTelegram(`✈️ Vueling · MFE Viajes\n${config.outboundFlight} ${config.origin}→${config.destination} · ${config.returnFlight} ${config.destination}→${config.origin}\nIda: ${moneyText(result.outbound)}\nVuelta: ${moneyText(result.return)}\nMaleta: ${moneyText(result.baggage)}\nTOTAL: ${moneyText(result.total)}${prior?`\nCambio: ${delta>=0?'+':''}${moneyText(delta)}`:''}`);}
+  const result=splitTrip?await quoteSplitTrip(browser,browserOptions):await monitorVueling(context,page);if(!dryRun)await postResult(result);else console.log('[vueling] DRY RUN: no se envía el resultado al Worker.');
+  if(config.telegramEnabled&&!dryRun){const prior=sameItinerary?(Number(previous?.total)||0):0;const delta=prior?result.total-prior:0,drop=prior>0&&result.total<prior;const notify=Boolean(config.telegramNotifyEveryCheck)||(Boolean(config.telegramNotifyPriceDrop)&&drop);if(notify)await sendTelegram(`✈️ Vueling · MFE Viajes\n${config.outboundFlight} ${config.origin}→${config.destination} · ${config.returnFlight} ${config.returnOrigin||config.destination}→${config.origin}\nIda: ${moneyText(result.outbound)}\nVuelta: ${moneyText(result.return)}\nMaleta: ${moneyText(result.baggage)}\nTOTAL: ${moneyText(result.total)}${prior?`\nCambio: ${delta>=0?'+':''}${moneyText(delta)}`:''}`);}
   console.log('[vueling] OK',JSON.stringify(result));
-}catch(error){const result={ok:false,status:'error',error:error?.message||String(error),checkedAt:new Date().toISOString(),source:'Vueling · GitHub Actions + Playwright'};console.error('[vueling] ERROR',error);await snapshot(page,'99-error').catch(()=>{});if(!dryRun)await postResult(result).catch(e=>console.error('No se pudo guardar el error:',e.message));if(config.telegramEnabled&&!dryRun)await sendTelegram(`🔴 Vueling · error del monitor\n${result.error}`).catch(()=>{});process.exitCode=1;
-}finally{await context.close().catch(()=>{});await browser.close().catch(()=>{});}
+}catch(error){const result={ok:false,status:'error',error:error?.message||String(error),checkedAt:new Date().toISOString(),source:'Vueling · GitHub Actions + Playwright'};console.error('[vueling] ERROR',error);if(page)await snapshot(page,'99-error').catch(()=>{});if(!dryRun)await postResult(result).catch(e=>console.error('No se pudo guardar el error:',e.message));if(config.telegramEnabled&&!dryRun)await sendTelegram(`🔴 Vueling · error del monitor\n${result.error}`).catch(()=>{});process.exitCode=1;
+}finally{await context?.close().catch(()=>{});await browser.close().catch(()=>{});}
