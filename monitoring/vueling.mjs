@@ -1,4 +1,4 @@
-// MFE_VUELING_AUTOMATION_VERSION: 1.0.22
+// MFE_VUELING_AUTOMATION_VERSION: 1.0.23
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -262,10 +262,10 @@ async function contactFormReady(page){
   const heading=page.getByText(/Persona de contacto|¿Quién viajará\?|Datos de contacto/i).first();
   return await isVisible(heading);
 }
-async function continueFareAndReachContact(page,{timeoutMs=90000}={}){
+async function continueFareAndReachContact(page,{timeoutMs=90000,fareButton=null}={}){
   // Tras seleccionar FLY LIGHT Vueling mantiene la pantalla de tarifas hasta pulsar el botón
   // fijo CONTINUAR. En ejecuciones anteriores intentábamos rellenar el contacto sin hacer este paso.
-  const continueButton=page.getByRole('button',{name:/^CONTINUAR$|^Continuar$/i}).last();
+  const continueButton=fareButton||page.getByRole('button',{name:/^CONTINUAR$/i}).last();
   await continueButton.waitFor({state:'visible',timeout:30000}).catch(()=>{});
   if(!(await isVisible(continueButton)))throw new Error('FLY LIGHT está seleccionada, pero no aparece el botón CONTINUAR de tarifas.');
   await continueButton.scrollIntoViewIfNeeded().catch(()=>{});
@@ -1002,8 +1002,8 @@ async function waitForSummary(page){
   console.log(`[vueling] Resumen final aceptado (${mode}) · ida ${moneyText(outbound)} · vuelta ${moneyText(returnPrice)} · maleta ${moneyText(baggage)} · TOTAL ${moneyText(total)}.`);
   return {total,outbound,return:returnPrice,baggage,services:baggage,outboundGross,returnGross,baggageOutbound,baggageReturn,otherServices};
 }
-async function reachPaymentSummary(page,{oneWay=false,includeCheckedBag=true}={}){
-  await continueFareAndReachContact(page);
+async function reachPaymentSummary(page,{oneWay=false,includeCheckedBag=true,fareButton=null}={}){
+  await continueFareAndReachContact(page,{fareButton});
   await snapshot(page,'04d-contacto-listo');await fillContactAndPassengers(page);await snapshot(page,'05-pasajeros');
   await skipSeats(page);await snapshot(page,'06a-asientos-omitidos');
   await selectUnderseatOption(page,oneWay?1:2);await snapshot(page,'07a-equipaje-mano');
@@ -1026,10 +1026,16 @@ function oneWayDeeplink(leg){
 const outboundLeg={label:'ida',origin:config.origin,destination:config.destination,date:config.departureDate,flight:config.outboundFlight,time:config.outboundTime,includeCheckedBag:true};
 const returnLeg={label:'vuelta',origin:config.returnOrigin,destination:config.origin,date:config.returnDate,flight:config.returnFlight,time:config.returnTime,includeCheckedBag:config.sameBaggageRoundTrip};
 
-async function readReservationTotal(page){
-  const header=page.getByRole('button',{name:/TOTAL RESERVA/i}).last();
-  await header.waitFor({state:'visible',timeout:20000});
-  const amount=euroNumber(await header.getAttribute('aria-label')||await header.innerText())||euroNumber(await header.innerText());
+async function readReservationTotal(page,{final=false}={}){
+  if(final){
+    const total=labeledMoney(await finalSummaryDomText(page),'(?:PRECIO TOTAL|TOTAL RESERVA)');
+    if(total>0)return total;
+  }
+  const mobile=page.locator('footer-breakdown .breakdown-header .amount');
+  const desktop=page.getByRole('button',{name:/TOTAL RESERVA/i});
+  const amountNode=mobile.or(desktop).filter({visible:true}).last();
+  await amountNode.waitFor({state:'visible',timeout:20000});
+  const amount=euroNumber(await amountNode.innerText())||euroNumber(await amountNode.getAttribute('aria-label')||'');
   if(!(amount>0))throw new Error('No se pudo leer el total de la reserva.');
   return amount;
 }
@@ -1068,10 +1074,12 @@ async function quoteOneWay(context,leg){
     await snapshot(page,'01c-resultados-vuelos');
     await selectOneWayFlight(page,leg);
     page=await waitForFarePage(context,page);
-    await selectFlyLight(page);
+    const mobileFlyLight=page.locator('#VYBA').filter({hasText:/Fly Light/i}).locator('.cta-button button');
+    const fareButton=await isVisible(mobileFlyLight)?mobileFlyLight:null;
+    if(!fareButton)await selectFlyLight(page);
     const basePrice=await readReservationTotal(page);
-    await reachPaymentSummary(page,{oneWay:true,includeCheckedBag:leg.includeCheckedBag});
-    const total=await readReservationTotal(page);
+    await reachPaymentSummary(page,{oneWay:true,includeCheckedBag:leg.includeCheckedBag,fareButton});
+    const total=await readReservationTotal(page,{final:true});
     if(total<basePrice)throw new Error('El total final es inferior a la tarifa seleccionada.');
     await snapshot(page,'09-resumen-final');
     return {basePrice,total,baggage:Number((total-basePrice).toFixed(2))};
