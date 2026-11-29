@@ -1,4 +1,4 @@
-// MFE_VUELING_AUTOMATION_VERSION: 1.0.27
+// MFE_VUELING_AUTOMATION_VERSION: 1.0.28
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -724,7 +724,7 @@ async function selectUnderseatOption(page,expectedJourneys=2){
 async function ensureCheckedBaggageVisible(page,kg=25){
   const heading=page.getByText(/EQUIPAJE FACTURADO(?: EN BODEGA)?|Añade tu maleta ahora/i).first();
   await heading.waitFor({state:'visible',timeout:30000});await heading.scrollIntoViewIfNeeded().catch(()=>{});await pause(page,350);
-  const weight=BAG_WEIGHTS.includes(Number(kg))?Number(kg):25,weightPattern=new RegExp(`(?:MALETA DE\s*)?${weight}\s*KG`,'i');
+  const weight=BAG_WEIGHTS.includes(Number(kg))?Number(kg):25,weightPattern=new RegExp(`(?:MALETA DE\\s*)?${weight}\\s*KG`,'i');
   const mobileRow=page.locator('bags-selector-distinct').filter({hasText:weightPattern}).first();
   if(await isVisible(mobileRow))return mobileRow;
   const weightText=page.getByText(weightPattern).first();if(await isVisible(weightText))return weightText;
@@ -746,7 +746,7 @@ async function selectPassengerForCheckedBag(page,passengerIndex=1){
   return false;
 }
 async function checkedBagRow(page,kg){
-  const weightPattern=new RegExp(`(?:MALETA DE\s*)?${Number(kg)}\s*KG`,'i');
+  const weightPattern=new RegExp(`(?:MALETA DE\\s*)?${Number(kg)}\\s*KG`,'i');
   let row=page.locator('bags-selector-distinct').filter({hasText:weightPattern}).first();
   if(await isVisible(row))return row;
   const rowText=page.getByText(weightPattern).first();await rowText.waitFor({state:'visible',timeout:20000});
